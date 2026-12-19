@@ -1,0 +1,163 @@
+name: Repository hygiene
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+    tags: ['v*']
+  release:
+    types: [published]
+  schedule:
+    - cron: '43 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Unused code and file inventory
+    # Do not activate scheduled jobs or storage access in generated repositories.
+    if: github.repository_id == '1165172111'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version-file: .python-version
+      - name: Install only locked CI tools outside the checkout
+        run: |
+          set -euo pipefail
+          tools=$(mktemp -d "$RUNNER_TEMP/hygiene.XXXXXXXX")
+          python -I -m venv "$tools"
+          "$tools/bin/python" -I -m pip --isolated install --disable-pip-version-check \
+            --no-cache-dir --require-hashes --only-binary=:all: --no-deps \
+            -r .github/hygiene/requirements.txt
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          echo "HYGIENE_TEMP=$tools" >> "$GITHUB_ENV"
+      - name: Check all tracked Python sources against the clean baseline
+        run: |
+          set -euo pipefail
+          git ls-files -z -- '*.py' '*.pyi' '*.pyw' > "$HYGIENE_TEMP/tracked"
+          mapfile -d '' -t files < "$HYGIENE_TEMP/tracked"
+          (( ${#files[@]} > 0 )) || exit 1
+          for file in "${files[@]}"; do
+            [[ -f "$file" && ! -L "$file" ]] || exit 1
+          done
+          rc=0
+          ruff check --isolated --no-cache --ignore-noqa --no-fix --select F401,F841,F821 \
+            --output-format concise -- "${files[@]}" > "$HYGIENE_TEMP/ruff" 2> "$HYGIENE_TEMP/ruff-errors" || rc=$?
+          if [[ -s "$HYGIENE_TEMP/ruff-errors" ]]; then
+            echo "Ruff could not reliably check all sources." >&2
+            exit 2
+          fi
+          if (( rc != 0 )); then
+            LC_ALL=C sed -n '1,60{s/[^a-zA-Z0-9 ./_:+-]/?/g;s/^/RUFF /;p;}' "$HYGIENE_TEMP/ruff" | cut -c1-220
+          else
+            echo "Ruff passed on ${#files[@]} files."
+          fi
+          exit "$rc"
+      - name: Review script and manifest usage
+        run: |
+          set -euo pipefail
+          git ls-files -z -- 'scripts/*' 'apps/*.yaml' 'capabilities/*.yaml' 'gitops/*.yaml' > "$HYGIENE_TEMP/subjects"
+          [[ -s "$HYGIENE_TEMP/subjects" ]] || exit 1
+          echo "Inventory only. Dynamic and directory-based use may be missed." >> "$GITHUB_STEP_SUMMARY"
+          skipped=0
+          while IFS= read -r -d '' path; do
+            if [[ ! "$path" =~ ^[a-zA-Z0-9_./-]+$ ]]; then
+              skipped=$((skipped + 1))
+              continue
+            fi
+            rc=0
+            git grep -q -I -F -e "${path##*/}" HEAD -- . ":(exclude,literal)$path" || rc=$?
+            case "$rc" in
+              0) ;;
+              1) echo "Filename not found in other files: $path" >> "$GITHUB_STEP_SUMMARY" ;;
+              *) exit "$rc" ;;
+            esac
+          done < "$HYGIENE_TEMP/subjects"
+          echo "Unusual paths outside the literal scan: $skipped" >> "$GITHUB_STEP_SUMMARY"
+      - name: Report possible unused Python definitions
+        run: |
+          python -I - <<'PY'
+          import contextlib, io, re, subprocess
+          from pathlib import Path
+          from vulture import Vulture
+
+          paths = subprocess.check_output(["git", "ls-files", "-z", "--", "*.py"])
+          files = [Path(p.decode()) for p in paths.split(b"\0") if p]
+          if not files or any(p.is_symlink() or not p.is_file() for p in files):
+              raise SystemExit("Missing or nonregular Python sources")
+          tool = Vulture()
+          with contextlib.redirect_stderr(io.StringIO()) as errors:
+              tool.scavenge(files)
+          if tool.exit_code or errors.getvalue():
+              raise SystemExit("Vulture could not read or parse all tracked Python sources")
+          hints = tool.get_unused_code(min_confidence=60)
+          print(f"Vulture found {len(hints)} review candidates. Check dynamic callers before removal.")
+          for hint in sorted(hints, key=lambda item: -item.size)[:100]:
+              path = Path(hint.filename)
+              if path.is_absolute():
+                  path = path.relative_to(Path.cwd())
+              name = re.sub(r"[^a-zA-Z0-9_./+-]", "?", str(path))[:180]
+              print(f"REVIEW {name}:{hint.first_lineno} {hint.typ} ({hint.confidence}%)")
+          PY
+
+  storage:
+    name: Actions artifact and cache inventory
+    # Do not activate scheduled jobs or storage access in generated repositories.
+    if: github.repository_id == '1165172111'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    timeout-minutes: 5
+    steps:
+      - name: Summarize storage without downloading contents
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const repo = context.repo
+            async function inventory(route, key) {
+              const items = []
+              for (let page = 1; page <= 100; page++) {
+                const { data } = await github.request('GET /repos/{owner}/{repo}/actions/' + route,
+                  { ...repo, per_page: 100, page })
+                if (!Array.isArray(data[key]) || !Number.isSafeInteger(data.total_count)) {
+                  throw new Error('Invalid Actions inventory')
+                }
+                items.push(...data[key])
+                if (items.length === data.total_count && new Set(items.map(x => x.id)).size === items.length) {
+                  return items
+                }
+                if (data[key].length < 100) break
+              }
+              throw new Error('Incomplete or changing inventory for ' + route)
+            }
+
+            const artifacts = await inventory('artifacts', 'artifacts')
+            const caches = await inventory('caches', 'actions_caches')
+            const bytes = rows => rows.reduce((sum, item) => {
+              if (!Number.isSafeInteger(item.size_in_bytes) || item.size_in_bytes < 0 ||
+                  !Number.isSafeInteger(item.id)) throw new Error('Invalid item metadata')
+              return sum + item.size_in_bytes
+            }, 0)
+            const live = artifacts.filter(x => !x.expired)
+            const rows = [['Type', 'ID', 'Bytes', 'Expiry or last access (UTC)']]
+            for (const [type, items, field] of [['Artifact', live, 'expires_at'], ['Cache', caches, 'last_accessed_at']]) {
+              for (const item of items.sort((a, b) => b.size_in_bytes - a.size_in_bytes).slice(0, 15)) {
+                rows.push([type, String(item.id), String(item.size_in_bytes), new Date(item[field]).toISOString()])
+              }
+            }
+            await core.summary.addHeading('Actions storage (read-only)')
+              .addRaw(live.length + ' live artifacts, ' + bytes(live) + ' bytes. ' +
+                      caches.length + ' cache entries, ' + bytes(caches) + ' bytes. ' +
+                      'Largest 15 in each class. Expiry or age does not authorize removal.', true)
+              .addTable(rows).write()
