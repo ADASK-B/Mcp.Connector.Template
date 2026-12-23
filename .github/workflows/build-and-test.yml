@@ -48,7 +48,7 @@ jobs:
           dotnet-version: ${{ steps.release.outputs.DOTNET_VERSION }}
 
       - name: Restore dependencies
-        run: dotnet restore
+        run: dotnet restore --locked-mode
 
       - name: Build
         run: dotnet build --no-restore --configuration Release

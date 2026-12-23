@@ -312,6 +312,10 @@ def collect_errors() -> list[str]:
             errors.append(f"PR Build/Test does not execute required gate: {required}")
     if "paths-ignore:" in build_workflow or "paths:" in build_workflow:
         errors.append("PR Build/Test must not be bypassed by path filters")
+    for project in ("Mcp.Connector.Template", "Mcp.Connector.Template.Tests"):
+        lock = ROOT / project / "packages.lock.json"
+        if lock.is_symlink() or not lock.is_file():
+            errors.append(f"{project} requires a regular NuGet lock file")
     exact_dotnet_projection = "dotnet-version: ${{ steps.release.outputs.DOTNET_VERSION }}"
     if exact_dotnet_projection not in build_workflow or exact_dotnet_projection not in release_workflow:
         errors.append("build and release workflows must consume the exact projected .NET SDK")

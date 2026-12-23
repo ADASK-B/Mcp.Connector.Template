@@ -62,7 +62,7 @@ The repository provides the following scaffolding:
 
 - **ASP.NET Core Minimal API** exposing MCP tools over Streamable HTTP transport
 - **Multi-stage Docker image** with a non-root runtime baseline on port 8080
-- **4 GitHub Actions workflows** for CI, security scanning, and signed OCI publishing
+- **GitHub Actions workflows** for CI, repository hygiene, security scanning, and signed OCI publishing
 - **5 custom Copilot agents** with orchestrator pattern for AI-assisted development
 - **6 prompt files** for common development workflows
 - **3 skill guides** with step-by-step instructions for tools, TDD, and security hardening
@@ -238,7 +238,7 @@ gh repo create my-connector --template ADASK-B/Mcp.Connector.Template --clone
 
 # Restore, build, test
 cd my-connector
-dotnet restore
+dotnet restore --locked-mode
 dotnet build --configuration Release --no-restore
 dotnet test --configuration Release --no-build --verbosity normal
 
@@ -362,18 +362,20 @@ dotnet test --collect:"XPlat Code Coverage"
 
 ## CI/CD Pipeline
 
-This template ships with **4 GitHub Actions workflows**, all following security best practices (SHA-pinned actions, least-privilege permissions, `permissions: {}` at top level).
+The workflows pin actions by commit and scope permissions to each task. The [hygiene workflow](.github/workflows/repository-hygiene.yml) reports possible unused Python code and Actions storage. Review dynamic tool registration before removing code.
 
 ### Build and Test
+
+The app and tests each commit a NuGet `packages.lock.json`. Restore runs in locked mode, including the container build. For an intentional dependency change, run `dotnet restore -p:RestoreLockedMode=false --force-evaluate`, review the direct and transitive changes and their content hashes, then run `dotnet restore --locked-mode` and the tests before committing the affected lock files.
 
 **File:** `.github/workflows/build-and-test.yml`  
 **Triggers:** Push to `main`, Pull Request to `main`
 
-Runs `dotnet restore` → `dotnet build` → `dotnet test`. This is the primary CI gate - must pass before any PR can be merged.
+Runs `dotnet restore --locked-mode` → `dotnet build` → `dotnet test`. This is the primary CI gate - must pass before any PR can be merged.
 
 | Step | Command |
 |------|---------|
-| Restore | `dotnet restore` |
+| Restore | `dotnet restore --locked-mode` |
 | Build | `dotnet build --no-restore --configuration Release` |
 | Test | `dotnet test --no-build --configuration Release --verbosity normal` |
 
@@ -588,7 +590,7 @@ This template enforces security at multiple levels:
 
 ### CI/CD Level
 - **SHA-pinned actions** - all GitHub Actions use full commit SHAs, not mutable tags
-- **Least-privilege permissions** - `permissions: {}` at workflow level, scoped per job
+- **Least-privilege permissions** - minimal read access or empty permissions by default, scoped per job
 - **CodeQL SAST** - weekly and on every PR
 - **Dependency Review** - blocks PRs with vulnerable dependencies (severity ≥ moderate)
 - **Dependabot** - weekly automated dependency updates for NuGet and Actions
@@ -636,7 +638,7 @@ This template enforces security at multiple levels:
 3. Write/update tests (TDD preferred)
 4. Verify locally:
    ```bash
-   dotnet restore
+   dotnet restore --locked-mode
    dotnet build --configuration Release --no-restore
    dotnet test --configuration Release --no-build --verbosity normal
    ```

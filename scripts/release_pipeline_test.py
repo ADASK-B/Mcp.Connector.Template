@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -56,6 +57,17 @@ class Response:
 
 
 class ReleaseContractTests(unittest.TestCase):
+    def test_missing_nuget_locks(self) -> None:
+        is_file = Path.is_file
+        for project in ("Mcp.Connector.Template", "Mcp.Connector.Template.Tests"):
+            missing = ROOT / project / "packages.lock.json"
+            with self.subTest(project=project), patch.object(
+                Path, "is_file", lambda path: path != missing and is_file(path)
+            ):
+                self.assertIn(
+                    f"{project} requires a regular NuGet lock file", validate_repo.collect_errors()
+                )
+
     def test_repository_contract_is_closed(self) -> None:
         self.assertEqual([], validate_repo.collect_errors())
 
