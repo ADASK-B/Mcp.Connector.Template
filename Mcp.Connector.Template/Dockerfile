@@ -13,15 +13,16 @@ ARG BUILD_CONFIGURATION=Release
 WORKDIR /src
 COPY ["Directory.Build.props", "./"]
 COPY ["Mcp.Connector.Template/Mcp.Connector.Template.csproj", "Mcp.Connector.Template/"]
-RUN dotnet restore "./Mcp.Connector.Template/Mcp.Connector.Template.csproj"
+COPY ["Mcp.Connector.Template/packages.lock.json", "Mcp.Connector.Template/"]
+RUN dotnet restore "./Mcp.Connector.Template/Mcp.Connector.Template.csproj" --locked-mode
 COPY . .
 WORKDIR "/src/Mcp.Connector.Template"
-RUN dotnet build "./Mcp.Connector.Template.csproj" -c $BUILD_CONFIGURATION -o /app/build
+RUN dotnet build "./Mcp.Connector.Template.csproj" --no-restore -c $BUILD_CONFIGURATION -o /app/build
 
 # This stage is used to publish the service project to be copied to the final stage
 FROM build AS publish
 ARG BUILD_CONFIGURATION=Release
-RUN dotnet publish "./Mcp.Connector.Template.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false \
+RUN dotnet publish "./Mcp.Connector.Template.csproj" --no-restore -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false \
     && find /app/publish -name '*.pdb' -delete
 
 # This stage is used in production or when running from VS in regular mode (Default when not using the Debug configuration)

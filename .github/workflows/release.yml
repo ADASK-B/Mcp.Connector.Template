@@ -81,7 +81,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          dotnet restore
+          dotnet restore --locked-mode
           dotnet build --configuration Release --no-restore
           dotnet test --configuration Release --no-build --verbosity normal
           python scripts/release_pipeline_test.py
